@@ -1,0 +1,445 @@
+"""Launch a small, dependency-free calculator in your web browser."""
+
+import argparse
+import threading
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+PAGE = """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#10111a">
+  <title>Nova Calculator</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #10111a;
+      color: #f4f3fa;
+      font-synthesis: none;
+      text-rendering: optimizeLegibility;
+      --muted: #89899b;
+      --panel: rgba(25, 26, 39, .92);
+      --key: #232433;
+      --key-hover: #303146;
+      --accent: #9c83ff;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      min-height: 100vh;
+      margin: 0;
+      display: grid;
+      place-items: center;
+      padding: 28px 18px;
+      overflow-x: hidden;
+      background:
+        radial-gradient(ellipse at 50% 12%, rgba(119, 87, 255, .18), transparent 38rem),
+        radial-gradient(ellipse at 85% 85%, rgba(55, 190, 188, .08), transparent 28rem),
+        #10111a;
+    }
+
+    .calculator {
+      width: min(100%, 390px);
+      padding: 25px;
+      border: 1px solid rgba(255, 255, 255, .09);
+      border-radius: 28px;
+      background: var(--panel);
+      box-shadow: 0 28px 90px rgba(0, 0, 0, .48), 0 0 80px rgba(126, 97, 255, .08);
+      backdrop-filter: blur(18px);
+    }
+
+    .topbar, .brand, .status {
+      display: flex;
+      align-items: center;
+    }
+
+    .topbar { justify-content: space-between; }
+    .brand { gap: 11px; }
+
+    .brand-mark {
+      display: grid;
+      width: 36px;
+      height: 36px;
+      place-items: center;
+      border-radius: 12px;
+      color: #fff;
+      font-size: 19px;
+      background: linear-gradient(145deg, #aa90ff, #7655ee);
+      box-shadow: 0 5px 18px rgba(139, 107, 255, .32);
+    }
+
+    .brand-name { font-size: 14px; font-weight: 750; letter-spacing: .15em; }
+    .brand-subtitle { margin-top: 3px; color: var(--muted); font-size: 10px; letter-spacing: .04em; }
+    .status { gap: 7px; color: #aaa9b9; font-size: 11px; }
+    .status::before {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #6ee7b7;
+      box-shadow: 0 0 10px rgba(110, 231, 183, .6);
+      content: "";
+    }
+
+    .display {
+      min-height: 145px;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      justify-content: flex-end;
+      padding: 26px 4px 23px;
+      overflow: hidden;
+    }
+
+    .expression {
+      width: 100%;
+      min-height: 20px;
+      overflow: hidden;
+      color: var(--muted);
+      font-size: 13px;
+      text-align: right;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .result {
+      width: 100%;
+      overflow: hidden;
+      margin-top: 5px;
+      font-size: clamp(42px, 12vw, 58px);
+      font-weight: 350;
+      letter-spacing: -.055em;
+      line-height: 1.15;
+      text-align: right;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .result.error { color: #ff8291; font-size: 36px; letter-spacing: -.04em; }
+
+    .keypad {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 11px;
+    }
+
+    button {
+      min-width: 0;
+      height: 62px;
+      border: 1px solid rgba(255, 255, 255, .035);
+      border-radius: 18px;
+      color: #f2f1f8;
+      background: var(--key);
+      font: inherit;
+      font-size: 21px;
+      cursor: pointer;
+      transition: transform .12s ease, background .15s ease, border-color .15s ease;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    button:hover { background: var(--key-hover); }
+    button:active { transform: scale(.96); }
+    button:focus-visible { outline: 2px solid #c0adff; outline-offset: 2px; }
+    button.utility { color: #c7c5d3; background: #30303e; font-size: 16px; }
+    button.operator { color: #c5b7ff; background: #29263c; font-size: 24px; }
+    button.operator.selected { border-color: rgba(177, 154, 255, .5); background: #393154; }
+    button.equals {
+      border: 0;
+      color: #171322;
+      background: linear-gradient(145deg, #c0adff, #9274ff);
+      box-shadow: 0 7px 22px rgba(145, 113, 255, .24);
+      font-size: 25px;
+      font-weight: 650;
+    }
+    button.equals:hover { background: linear-gradient(145deg, #d0c3ff, #a58cff); }
+    button.zero { grid-column: span 2; text-align: left; padding-left: 25px; }
+
+    .hint {
+      margin: 18px 0 0;
+      color: #777789;
+      font-size: 11px;
+      text-align: center;
+    }
+
+    kbd {
+      padding: 2px 5px;
+      border: 1px solid rgba(255,255,255,.12);
+      border-radius: 5px;
+      color: #aaa9b9;
+      font: inherit;
+    }
+
+    @media (max-width: 360px) {
+      .calculator { padding: 19px; border-radius: 24px; }
+      .keypad { gap: 8px; }
+      button { height: 56px; border-radius: 15px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition-duration: .01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <main class="calculator" aria-label="Calculator">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">✳</div>
+        <div>
+          <div class="brand-name">NOVA</div>
+          <div class="brand-subtitle">EVERYDAY CALCULATOR</div>
+        </div>
+      </div>
+      <div class="status">Ready</div>
+    </header>
+
+    <section class="display" aria-live="polite" aria-atomic="true">
+      <div class="expression" id="expression"></div>
+      <div class="result" id="result">0</div>
+    </section>
+
+    <section class="keypad" aria-label="Calculator keys">
+      <button class="utility" data-action="clear" aria-label="Clear">AC</button>
+      <button class="utility" data-action="sign" aria-label="Change sign">+/−</button>
+      <button class="utility" data-action="percent" aria-label="Percent">%</button>
+      <button class="operator" data-operator="/" aria-label="Divide">÷</button>
+
+      <button data-digit="7">7</button>
+      <button data-digit="8">8</button>
+      <button data-digit="9">9</button>
+      <button class="operator" data-operator="*" aria-label="Multiply">×</button>
+
+      <button data-digit="4">4</button>
+      <button data-digit="5">5</button>
+      <button data-digit="6">6</button>
+      <button class="operator" data-operator="-" aria-label="Subtract">−</button>
+
+      <button data-digit="1">1</button>
+      <button data-digit="2">2</button>
+      <button data-digit="3">3</button>
+      <button class="operator" data-operator="+" aria-label="Add">+</button>
+
+      <button class="zero" data-digit="0">0</button>
+      <button data-action="decimal" aria-label="Decimal point">.</button>
+      <button class="equals" data-action="equals" aria-label="Equals">=</button>
+    </section>
+    <p class="hint">Use your keyboard · <kbd>Enter</kbd> to calculate · <kbd>Esc</kbd> to clear</p>
+  </main>
+
+  <script>
+    const result = document.getElementById("result");
+    const expression = document.getElementById("expression");
+    const keypad = document.querySelector(".keypad");
+    let displayValue = "0";
+    let storedValue = null;
+    let pendingOperator = null;
+    let waitingForOperand = false;
+    let justCalculated = false;
+    let error = false;
+
+    const symbols = { "+": "+", "-": "−", "*": "×", "/": "÷" };
+
+    function render() {
+      result.textContent = displayValue;
+      result.classList.toggle("error", error);
+      keypad.querySelectorAll("[data-operator]").forEach((button) => {
+        button.classList.toggle("selected", button.dataset.operator === pendingOperator && waitingForOperand);
+      });
+    }
+
+    function formatNumber(value) {
+      if (!Number.isFinite(value)) return null;
+      const rounded = Number(value.toPrecision(12));
+      return Object.is(rounded, -0) ? "0" : String(rounded);
+    }
+
+    function reset() {
+      displayValue = "0";
+      storedValue = null;
+      pendingOperator = null;
+      waitingForOperand = false;
+      justCalculated = false;
+      error = false;
+      expression.textContent = "";
+      render();
+    }
+
+    function inputDigit(digit) {
+      if (error || justCalculated) reset();
+      if (waitingForOperand) {
+        displayValue = digit;
+        waitingForOperand = false;
+      } else if (displayValue === "0") {
+        displayValue = digit;
+      } else if (displayValue.replace("-", "").length < 15) {
+        displayValue += digit;
+      }
+      render();
+    }
+
+    function inputDecimal() {
+      if (error || justCalculated) reset();
+      if (waitingForOperand) {
+        displayValue = "0.";
+        waitingForOperand = false;
+      } else if (!displayValue.includes(".")) {
+        displayValue += ".";
+      }
+      render();
+    }
+
+    function calculate(left, right, operator) {
+      switch (operator) {
+        case "+": return left + right;
+        case "-": return left - right;
+        case "*": return left * right;
+        case "/": return right === 0 ? null : left / right;
+        default: return right;
+      }
+    }
+
+    function chooseOperator(nextOperator) {
+      if (error) reset();
+      const inputValue = Number(displayValue);
+      if (pendingOperator && !waitingForOperand) {
+        const calculated = calculate(storedValue, inputValue, pendingOperator);
+        if (calculated === null) {
+          showError("Cannot divide by zero");
+          return;
+        }
+        const formatted = formatNumber(calculated);
+        if (formatted === null) {
+          showError("Result is too large");
+          return;
+        }
+        displayValue = formatted;
+        storedValue = calculated;
+      } else {
+        storedValue = inputValue;
+      }
+      pendingOperator = nextOperator;
+      waitingForOperand = true;
+      justCalculated = false;
+      expression.textContent = `${displayValue} ${symbols[nextOperator]}`;
+      render();
+    }
+
+    function equals() {
+      if (!pendingOperator || waitingForOperand || error) return;
+      const left = storedValue;
+      const right = Number(displayValue);
+      const operator = pendingOperator;
+      const calculated = calculate(left, right, operator);
+      if (calculated === null) {
+        showError("Cannot divide by zero");
+        return;
+      }
+      const formatted = formatNumber(calculated);
+      if (formatted === null) {
+        showError("Result is too large");
+        return;
+      }
+      expression.textContent = `${formatNumber(left)} ${symbols[operator]} ${formatNumber(right)} =`;
+      displayValue = formatted;
+      storedValue = null;
+      pendingOperator = null;
+      waitingForOperand = false;
+      justCalculated = true;
+      render();
+    }
+
+    function showError(message) {
+      displayValue = "Error";
+      expression.textContent = message;
+      storedValue = null;
+      pendingOperator = null;
+      waitingForOperand = false;
+      justCalculated = false;
+      error = true;
+      render();
+    }
+
+    function runAction(action) {
+      if (action === "clear") return reset();
+      if (error) reset();
+      if (action === "decimal") return inputDecimal();
+      if (action === "equals") return equals();
+      if (action === "sign") {
+        if (displayValue !== "0") displayValue = displayValue.startsWith("-") ? displayValue.slice(1) : `-${displayValue}`;
+      } else if (action === "percent") {
+        displayValue = formatNumber(Number(displayValue) / 100);
+      }
+      justCalculated = false;
+      render();
+    }
+
+    keypad.addEventListener("click", (event) => {
+      const button = event.target.closest("button");
+      if (!button) return;
+      if (button.dataset.digit !== undefined) inputDigit(button.dataset.digit);
+      else if (button.dataset.operator) chooseOperator(button.dataset.operator);
+      else runAction(button.dataset.action);
+    });
+
+    document.addEventListener("keydown", (event) => {
+      if (/^[0-9]$/.test(event.key)) inputDigit(event.key);
+      else if (event.key === "." || event.key === ",") inputDecimal();
+      else if (["+", "-", "*", "/"].includes(event.key)) chooseOperator(event.key);
+      else if (event.key === "Enter" || event.key === "=") { event.preventDefault(); equals(); }
+      else if (event.key === "Escape") reset();
+      else if (event.key === "Backspace") {
+        if (!error && !waitingForOperand && !justCalculated) {
+          displayValue = displayValue.length > 1 ? displayValue.slice(0, -1) : "0";
+          if (displayValue === "-") displayValue = "0";
+          render();
+        }
+      } else if (event.key === "%") runAction("percent");
+    });
+  </script>
+</body>
+</html>
+"""
+
+
+class CalculatorHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path not in ("/", "/index.html"):
+            self.send_error(404)
+            return
+        body = PAGE.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format_string, *args):
+        pass
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Start the Nova calculator in your browser.")
+    parser.add_argument("--no-browser", action="store_true", help="start the local server without opening a browser")
+    args = parser.parse_args()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), CalculatorHandler)
+    url = f"http://127.0.0.1:{server.server_port}/"
+    print(f"Nova Calculator is running at {url}")
+    print("Press Ctrl+C to stop.")
+    if not args.no_browser:
+        threading.Timer(0.5, webbrowser.open, args=(url,)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nCalculator stopped.")
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()
